@@ -1,0 +1,25 @@
+---
+# Cisco IOSXE グループ変数
+# ネットワーク機器共通設定
+
+# 接続タイムアウトとリトライ設定
+ansible_command_timeout: 30
+ansible_network_cli_retries: 3
+
+# VLAN設定
+# 追加するVLANのリスト
+vlans:
+  - vlan_id: 100
+    name: "production"
+    state: "active"
+  - vlan_id: 200
+    name: "development"
+    state: "active"
+  - vlan_id: 300
+    name: "management"
+    state: "active"
+
+# バックアップ設定
+backup_enabled: true
+backup_dir: "./backups"
+log_dir: "../logs"

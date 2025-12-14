@@ -1,0 +1,230 @@
+---
+# ==========================================
+# Playbook: Cisco IOSXE VLAN設定の展開
+# ==========================================
+# 目的: アクセススイッチに新規VLANを追加
+# 対象: Cisco IOS-XEスイッチ（sw-access-01, sw-access-02）
+# 実行例: 
+#   - ドライラン: ansible-playbook -i inventories/production playbooks/deploy_vlans.yml --check
+#   - 本番実行: ansible-playbook -i inventories/production playbooks/deploy_vlans.yml
+#   - 特定タグのみ: ansible-playbook -i inventories/production playbooks/deploy_vlans.yml --tags backup
+# 作成者: Network Team
+# 最終更新: 2025-12-14
+# ==========================================
+
+- name: Cisco IOSXE スイッチにVLANを展開
+  hosts: cisco_iosxe
+  gather_facts: false  # ネットワーク機器はPythonが動作しないため、gather_factsは無効化（ios_factsを使用）
+  tasks:
+    # ========================================
+    # 事前チェックフェーズ
+    # ========================================
+    # 目的: Playbook実行前に必須変数が正しく定義されているか検証する
+    # 理由: 実行途中でのエラーを防ぎ、早期にパラメータ不足を検知する
+    # ========================================
+    - name: 必須変数が定義されているか確認
+      ansible.builtin.assert:
+        that:
+          - ansible_user is defined           # SSH接続ユーザー名が設定されているか
+          - ansible_password is defined       # SSH接続パスワードが設定されているか
+          - vlans is defined                  # VLAN設定リストが定義されているか
+          - vlans | length > 0                # VLAN設定リストが空でないか
+        fail_msg: "必須変数が定義されていません。インベントリとgroup_varsを確認してください。"
+        success_msg: "すべての必須変数が定義されています。"
+      tags:
+        - setup
+        - validate
+
+    # ========================================
+    # バックアップフェーズ
+    # ========================================
+    # 目的: 設定変更前に現在のrunning-configをファイルに保存する
+    # 理由: 問題発生時のロールバックや、変更履歴の管理に使用する
+    # 保存先: {{ backup_dir }}（デフォルト: ./backups/）
+    # ファイル名形式: <ホスト名>_<タイムスタンプ>.cfg
+    # ========================================
+    - name: 現在の設定をバックアップ
+      cisco.ios.ios_config:
+        backup: true
+        backup_options:
+          filename: "{{ inventory_hostname }}_{{ lookup('pipe', 'date +%Y%m%dT%H%M%S') }}.cfg"
+          dir_path: "{{ backup_dir }}"
+      when: backup_enabled | default(true)  # backup_enabled変数が未定義の場合はtrueとして扱う
+      tags:
+        - backup
+
+    - name: バックアップ完了を記録
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}の設定をバックアップしました"
+      when: backup_enabled | default(true)
+      tags:
+        - backup
+
+    # ========================================
+    # 情報収集フェーズ
+    # ========================================
+    # 目的: デバイスのファクト情報と現在のVLAN設定を収集する
+    # 収集内容:
+    #   - デバイス情報（ホスト名、バージョン、シリアル番号など）
+    #   - 現在のVLAN設定（変更前の状態を記録）
+    # 用途: 検証、レポート生成、トラブルシューティング
+    # ========================================
+    - name: デバイス情報を収集
+      cisco.ios.ios_facts:
+        gather_subset:
+          - "!config"    # running-config/startup-configは除外（サイズが大きいため）
+          - default      # デフォルト情報（ホスト名、バージョン、シリアルなど）を収集
+          - interfaces   # インターフェース情報を収集
+      tags:
+        - facts
+        - validate
+
+    - name: 現在のVLAN設定を取得
+      cisco.ios.ios_command:
+        commands:
+          - show vlan brief  # VLAN一覧を簡潔な形式で取得
+      register: vlan_before  # 変更前の状態を変数に保存（後で比較に使用）
+      tags:
+        - facts
+        - validate
+
+    - name: 取得前のVLAN情報を表示
+      ansible.builtin.debug:
+        msg: "{{ vlan_before.stdout_lines[0] }}"
+      tags:
+        - facts
+        - validate
+
+    # ========================================
+    # 設定適用フェーズ
+    # ========================================
+    # 目的: VLANを作成・更新する
+    # 方式: 
+    #   - state: merged を使用（既存設定を維持しながら追加・更新）
+    #   - 冪等性を保証（同じ設定を複数回実行しても安全）
+    # エラー処理:
+    #   - block/rescue構造でエラーをキャッチ
+    #   - エラー時はログファイルに詳細を保存し、処理を中断
+    # ========================================
+    - name: VLAN設定を適用
+      block:
+        - name: VLANを作成
+          cisco.ios.ios_vlans:
+            config: "{{ vlans }}"  # group_vars/cisco_iosxe.ymlで定義されたVLANリスト
+            state: merged          # 既存設定を保持しながらマージ（上書きではない）
+          register: vlan_result    # 実行結果を保存（changed状態を後で参照）
+          tags:
+            - configure
+
+        - name: 設定変更結果を表示
+          ansible.builtin.debug:
+            msg: "VLAN設定が{{ '変更されました' if vlan_result.changed else '変更されませんでした（冪等性）' }}"
+          tags:
+            - configure
+
+      rescue:
+        # エラーハンドリング: VLAN設定適用に失敗した場合の処理
+        - name: 設定エラーをログに記録
+          ansible.builtin.debug:
+            msg: "エラー: VLAN設定の適用に失敗しました - {{ ansible_failed_result.msg | default('不明なエラー') }}"
+          
+        - name: エラー詳細をファイルに保存
+          ansible.builtin.copy:
+            content: |
+              ホスト: {{ inventory_hostname }}
+              タイムスタンプ: {{ lookup('pipe', 'date +%Y%m%dT%H%M%S') }}
+              エラー: {{ ansible_failed_result | to_nice_yaml }}
+            dest: "{{ log_dir }}/{{ inventory_hostname }}_error_{{ lookup('pipe', 'date +%Y%m%dT%H%M%S') }}.log"
+          delegate_to: localhost  # ログファイルはローカルマシンに保存
+          
+        - name: 処理を中断
+          ansible.builtin.fail:
+            msg: "VLAN設定の適用に失敗したため、処理を中断します"
+
+    # ========================================
+    # 設定保存フェーズ
+    # ========================================
+    # 目的: 変更をNVRAM（startup-config）に保存する
+    # タイミング: 設定が実際に変更された場合のみ保存
+    # 理由: 不要な書き込みを避け、フラッシュメモリの寿命を保護
+    # ========================================
+    - name: 設定変更をNVRAMに保存
+      cisco.ios.ios_config:
+        save_when: modified  # 設定が変更された場合のみ保存（copy run start相当）
+      when: vlan_result.changed  # VLANが実際に変更された場合のみ実行
+      tags:
+        - save
+        - configure
+
+    # ========================================
+    # 検証フェーズ
+    # ========================================
+    # 目的: VLAN設定が正しく適用されたか確認する
+    # 内容:
+    #   - 設定適用後のVLAN状態を取得
+    #   - 適用前後の設定を比較
+    #   - 結果をログファイルに記録（監査・トラブルシューティング用）
+    # ========================================
+    - name: 適用後のVLAN設定を検証
+      cisco.ios.ios_command:
+        commands:
+          - show vlan brief  # 変更後のVLAN一覧を取得
+      register: vlan_after   # 変更後の状態を保存
+      tags:
+        - verify
+
+    - name: 適用後のVLAN情報を表示
+      ansible.builtin.debug:
+        msg: "{{ vlan_after.stdout_lines[0] }}"
+      tags:
+        - verify
+
+    - name: 検証結果をファイルに保存
+      ansible.builtin.copy:
+        content: |-
+          ==========================================
+          ホスト: {{ inventory_hostname }}
+          タイムスタンプ: {{ lookup('pipe', 'date +%Y%m%dT%H%M%S') }}
+          ==========================================
+          
+          【適用前】
+          {{ vlan_before.stdout[0] }}
+          
+          【適用後】
+          {{ vlan_after.stdout[0] }}
+          
+          【設定変更】
+          {{ '設定が変更されました' if vlan_result.changed else '設定変更なし（既に適用済み）' }}
+          
+          【適用したVLAN】
+          {% for vlan in vlans %}
+          - VLAN {{ vlan.vlan_id }}: {{ vlan.name }}
+          {% endfor %}
+        dest: "{{ log_dir }}/{{ inventory_hostname }}_vlan_verify_{{ lookup('pipe', 'date +%Y%m%dT%H%M%S') }}.log"
+      delegate_to: localhost  # ログファイルはAnsibleコントローラーノードに保存
+      tags:
+        - verify
+
+    # ========================================
+    # 完了報告フェーズ
+    # ========================================
+    # 目的: 実行結果のサマリーを表示する
+    # 内容:
+    #   - デバイス情報（ホスト名、バージョン、シリアル番号）
+    #   - 設定変更の有無
+    # 注意: ansible_net_* 変数はios_factsモジュールで収集される
+    # ========================================
+    - name: VLAN展開完了を報告
+      ansible.builtin.debug:
+        msg: |-
+          ==========================================
+          {{ inventory_hostname }} - VLAN展開完了
+          ==========================================
+          デバイス: {{ ansible_net_hostname | default(inventory_hostname) }}
+          バージョン: {{ ansible_net_version | default('N/A') }}
+          シリアル: {{ ansible_net_serialnum | default('N/A') }}
+          設定変更: {{ '有' if vlan_result.changed else '無（冪等性）' }}
+          ==========================================
+      tags:
+        - verify
+        - report

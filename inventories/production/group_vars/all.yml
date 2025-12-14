@@ -1,0 +1,16 @@
+---
+# Cisco IOSXE 認証情報
+# このファイルはAnsible Vaultで暗号化してください
+# 暗号化コマンド: ansible-vault encrypt inventories/production/group_vars/vault.yml
+
+# SSH認証情報
+ansible_user: "admin"
+ansible_password: "your_password_here"
+
+# Enable パスワード（必要な場合）
+ansible_become_password: "your_enable_password_here"
+
+# 注意: 本番環境では以下の手順を実施してください
+# 1. 実際のパスワードに置き換え
+# 2. ansible-vault encrypt コマンドで暗号化
+# 3. 実行時に --ask-vault-pass または --vault-password-file を使用

@@ -1,0 +1,33 @@
+==========================================
+ホスト: cisco-sw1
+タイムスタンプ: 20251214T070656
+==========================================
+
+【適用前】
+VLAN Name                             Status    Ports
+---- -------------------------------- --------- -------------------------------
+1    default                          active    Et0/0, Et0/1, Et0/2, Et0/3
+1002 fddi-default                     act/unsup 
+1003 token-ring-default               act/unsup 
+1004 fddinet-default                  act/unsup 
+1005 trnet-default                    act/unsup
+
+【適用後】
+VLAN Name                             Status    Ports
+---- -------------------------------- --------- -------------------------------
+1    default                          active    Et0/0, Et0/1, Et0/2, Et0/3
+100  production                       active    
+200  development                      active    
+300  management                       active    
+1002 fddi-default                     act/unsup 
+1003 token-ring-default               act/unsup 
+1004 fddinet-default                  act/unsup 
+1005 trnet-default                    act/unsup
+
+【設定変更】
+設定が変更されました
+
+【適用したVLAN】
+- VLAN 100: production
+- VLAN 200: development
+- VLAN 300: management
